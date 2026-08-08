@@ -4,6 +4,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
+import urllib.error
+import urllib.request
 
 import ladybug as lb
 import psutil
@@ -36,9 +39,10 @@ bm_size = int((max_memory / 1024**2) * 0.9)
 base_dir = os.path.dirname(os.path.realpath(__file__))
 
 # dataset registration
-datasets = {"0.1", "0.3", "1", "3", "10", "30", "100"}
+datasets = ["0.1", "0.3", "1", "3", "10", "30", "100"]
 
-csv_base_dir = os.path.join(os.getenv("CSV_DIR"), "lsqb-datasets")
+# Local directory where LSQB datasets are downloaded and cached
+data_base_dir = os.path.join("/tmp", "lsqb-datasets")
 serialized_base_dir = os.getenv("SERIALIZED_DIR")
 timeout = os.getenv("TIMEOUT", None)
 if timeout is not None:
@@ -47,24 +51,28 @@ if timeout is not None:
 benchmark_files = os.path.join(base_dir, "queries")
 
 scale_factor = os.getenv("SCALE_FACTOR", "100")
+if scale_factor not in datasets:
+    logging.error(
+        "SCALE_FACTOR %s is not a valid LSQB scale factor, must be one of %s",
+        scale_factor,
+        ", ".join(datasets),
+    )
+    sys.exit(1)
 threads = os.getenv("NUM_THREADS", str(cpu_count))
 threads = int(threads)
 
-if csv_base_dir is None:
-    logging.error("CSV_DIR is not set, exiting...")
-    sys.exit(1)
 if serialized_base_dir is None:
     logging.error("SERIALIZED_DIR is not set, exiting...")
     sys.exit(1)
 
 datasets_path = {
-    "lsqb-sf0.1": os.path.join(csv_base_dir, "social-network-sf0.1-projected-fk"),
-    "lsqb-sf0.3": os.path.join(csv_base_dir, "social-network-sf0.3-projected-fk"),
-    "lsqb-sf1": os.path.join(csv_base_dir, "social-network-sf1-projected-fk"),
-    "lsqb-sf3": os.path.join(csv_base_dir, "social-network-sf3-projected-fk"),
-    "lsqb-sf10": os.path.join(csv_base_dir, "social-network-sf10-projected-fk"),
-    "lsqb-sf30": os.path.join(csv_base_dir, "social-network-sf30-projected-fk"),
-    "lsqb-sf100": os.path.join(csv_base_dir, "social-network-sf100-projected-fk"),
+    "lsqb-sf0.1": os.path.join(data_base_dir, "social-network-sf0.1-projected-fk"),
+    "lsqb-sf0.3": os.path.join(data_base_dir, "social-network-sf0.3-projected-fk"),
+    "lsqb-sf1": os.path.join(data_base_dir, "social-network-sf1-projected-fk"),
+    "lsqb-sf3": os.path.join(data_base_dir, "social-network-sf3-projected-fk"),
+    "lsqb-sf10": os.path.join(data_base_dir, "social-network-sf10-projected-fk"),
+    "lsqb-sf30": os.path.join(data_base_dir, "social-network-sf30-projected-fk"),
+    "lsqb-sf100": os.path.join(data_base_dir, "social-network-sf100-projected-fk"),
 }
 
 serialized_graphs_path = {
@@ -80,6 +88,110 @@ serialized_graphs_path = {
 benchmark_result_dir = os.path.join("/tmp", "benchmark_result")
 shutil.rmtree(benchmark_result_dir, ignore_errors=True)
 os.mkdir(benchmark_result_dir)
+
+
+def get_dataset_url(scale_factor):
+    return (
+        f"https://datasets.ldbcouncil.org/lsqb/"
+        f"social-network-sf{scale_factor}-projected-fk.tar.zst"
+    )
+
+
+def format_size(num_bytes):
+    if num_bytes >= 1024**3:
+        return f"{num_bytes / 1024**3:.1f} GiB"
+    return f"{num_bytes / 1024**2:.1f} MiB"
+
+
+def download_file(url, dest_path):
+    logging.info("Downloading %s", url)
+    tmp_path = dest_path + ".part"
+    try:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "ladybug-lsqb-benchmark"}
+        )
+        with urllib.request.urlopen(request) as response, open(
+            tmp_path, "wb"
+        ) as f:
+            total = int(response.headers.get("Content-Length") or 0)
+            downloaded = 0
+            last_reported = -1
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                downloaded += len(chunk)
+                if total > 0:
+                    pct = int(downloaded * 100 // total)
+                    if pct // 10 > last_reported:
+                        last_reported = pct // 10
+                        logging.info(
+                            "Downloaded %d%% (%s of %s)",
+                            pct,
+                            format_size(downloaded),
+                            format_size(total),
+                        )
+    except (urllib.error.URLError, OSError) as e:
+        logging.error("Failed to download dataset from %s: %s", url, e)
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        sys.exit(1)
+    os.replace(tmp_path, dest_path)
+    logging.info("Download finished (%s)", format_size(downloaded))
+
+
+def extract_archive(archive_path, dest_dir):
+    logging.info("Extracting %s", os.path.basename(archive_path))
+    # Python 3.14+ has built-in zstd support in tarfile
+    if sys.version_info >= (3, 14):
+        try:
+            with tarfile.open(archive_path, "r:zst") as tf:
+                tf.extractall(dest_dir, filter="data")
+            return
+        except (tarfile.TarError, LookupError, ValueError) as e:
+            logging.warning(
+                "tarfile zstd extraction failed (%s), falling back to tar CLI", e
+            )
+    # Fallback for older Python versions: use the tar CLI (GNU tar --zstd or bsdtar)
+    subprocess.run(
+        ["tar", "--zstd", "-xf", archive_path, "-C", dest_dir], check=True
+    )
+
+
+def download_dataset(dataset_name):
+    dataset_path = datasets_path[dataset_name]
+    if os.path.exists(os.path.join(dataset_path, "Person_knows_Person.csv")):
+        logging.info("Dataset %s already downloaded, skipping", dataset_name)
+        return dataset_path
+
+    os.makedirs(data_base_dir, exist_ok=True)
+    scale_factor = dataset_name[len("lsqb-sf"):]
+    archive_path = os.path.join(
+        data_base_dir, f"social-network-sf{scale_factor}-projected-fk.tar.zst"
+    )
+
+    try:
+        download_file(get_dataset_url(scale_factor), archive_path)
+        extract_archive(archive_path, data_base_dir)
+    finally:
+        if os.path.exists(archive_path):
+            os.remove(archive_path)
+
+    if not os.path.exists(
+        os.path.join(dataset_path, "Person_knows_Person.csv")
+    ):
+        logging.error(
+            "Dataset %s was not extracted correctly, expected data in %s",
+            dataset_name,
+            dataset_path,
+        )
+        sys.exit(1)
+
+    logging.info(
+        "Dataset %s downloaded and extracted to %s", dataset_name, dataset_path
+    )
+    return dataset_path
 
 
 def serialize_dataset(dataset_name):
@@ -218,7 +330,8 @@ if __name__ == "__main__":
     else:
         logging.info("Query timeout is not set, queries will run until completion")
 
-    # serialize dataset
+    # download dataset if needed, then serialize it
+    download_dataset(dataset_name)
     serialize_dataset(dataset_name)
 
     logging.info("Running benchmark...")
