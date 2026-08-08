@@ -16,8 +16,7 @@ def _get_lbug_version():
             
             
 def check_updated_version(bin_version, dataset_name, serialized_graph_path):
-    if not os.path.exists(serialized_graph_path):
-        os.mkdir(serialized_graph_path)
+    os.makedirs(serialized_graph_path, exist_ok=True)
 
     if os.path.exists(os.path.join(serialized_graph_path, 'version.txt')):
         with open(os.path.join(serialized_graph_path, 'version.txt')) as f:
