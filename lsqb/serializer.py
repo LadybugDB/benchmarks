@@ -5,8 +5,7 @@ import sys
 
 base_dir = os.path.dirname(os.path.realpath(__file__))
 
-# import lbug Python API
-import real_ladybug as lbug
+import ladybug as lb
 
 def _get_lbug_version():
     cmake_file = os.path.join(base_dir, '..', '..', 'CMakeLists.txt')
@@ -143,8 +142,8 @@ def serialize(dataset_name, dataset_path, serialized_graph_path):
     shutil.rmtree(serialized_graph_path, ignore_errors=True)
     os.mkdir(serialized_graph_path)
 
-    db = lbug.Database(os.path.join(serialized_graph_path, "db.lbdb"))
-    conn = lbug.Connection(db)
+    db = lb.Database(os.path.join(serialized_graph_path, "db.lbdb"))
+    conn = lb.Connection(db)
     logging.info("Successfully connected")
 
     load_lsqb_dataset(conn, dataset_path)
