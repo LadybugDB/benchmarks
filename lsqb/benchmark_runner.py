@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 
+import ladybug as lb
 import psutil
 
 from serializer import _get_lbug_version
@@ -33,9 +34,6 @@ except FileNotFoundError:
 
 bm_size = int((max_memory / 1024**2) * 0.9)
 base_dir = os.path.dirname(os.path.realpath(__file__))
-
-# import lbug Python API
-import real_ladybug as lbug
 
 # dataset registration
 datasets = {"0.1", "0.3", "1", "3", "10", "30", "100"}
@@ -125,8 +123,8 @@ def run_query(conn, query_spec):
 
 
 def run_lbug(sf, serialized_graph_path, num_threads):
-    db = lbug.Database(os.path.join(serialized_graph_path, "db.lbdb"))
-    conn = lbug.Connection(db, num_threads=num_threads)
+    db = lb.Database(os.path.join(serialized_graph_path, "db.lbdb"))
+    conn = lb.Connection(db, num_threads=num_threads)
     if timeout is not None:
         conn.set_query_timeout(timeout)
 
